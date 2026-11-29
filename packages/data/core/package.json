@@ -25,7 +25,7 @@
     "db:push": "drizzle-kit push --config=drizzle.config.ts",
     "db:studio": "drizzle-kit studio --config=drizzle.config.ts",
     "honeycomb:backfill": "bun src/honeycomb-backfill.ts",
-    "test": "bun test --only-failures",
+    "test": "bun run ../../../script/test-parallel.ts --workers 7 --batch 1 -- --only-failures",
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit"
   },

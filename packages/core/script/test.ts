@@ -2,6 +2,37 @@ import fs from "fs/promises"
 import path from "path"
 import { tmpdir } from "../test/fixture/tmpdir"
 
+const extraArgs = process.argv.slice(2)
+const hasPositional = extraArgs.some((arg) => !arg.startsWith("-"))
+
+if (!hasPositional) {
+  const runner = path.resolve(import.meta.dir, "../../../script/test-parallel.ts")
+  const child = Bun.spawn({
+    cmd: [
+      process.execPath,
+      "run",
+      runner,
+      "--isolate-home",
+      "--",
+      "--only-failures",
+      "--timeout=30000",
+      ...extraArgs,
+    ],
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  })
+  const interrupt = () => child.kill("SIGINT")
+  const terminate = () => child.kill("SIGTERM")
+  process.once("SIGINT", interrupt)
+  process.once("SIGTERM", terminate)
+  const result = await child.exited
+  process.off("SIGINT", interrupt)
+  process.off("SIGTERM", terminate)
+  process.exitCode = result
+  process.exit(result)
+}
+
 await using directory = await tmpdir("oc-")
 const home = directory.path
 const temporary = path.join(home, "tmp")

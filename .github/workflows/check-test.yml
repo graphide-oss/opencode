@@ -8,6 +8,7 @@ on:
     branches:
       - dev
       - beta
+      - graphide-ci
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -39,9 +40,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Push and pull request runs test only what changed. Manual runs and the release gate test everything: they
-  # have no base commit to diff against.
-  AFFECTED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+  # Push and pull request runs test only what changed. Manual runs, graphide-ci and the release gate test everything.
+  AFFECTED: ${{ (github.event_name == 'push' && github.ref_name != 'graphide-ci') || github.event_name == 'pull_request' }}
   # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
   TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
   TURBO_SCM_HEAD: ${{ github.sha }}
@@ -50,8 +50,8 @@ jobs:
   # Only the browser suites need this, and pull requests run no browser suites.
   affected:
     name: affected packages
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' && github.ref_name != 'graphide-ci' }}
+    runs-on: graphide-linux-x64-32
     outputs:
       e2e: ${{ steps.packages.outputs.app }}
     steps:
@@ -83,8 +83,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run Linux only; Windows runs the same tests on pushes, nightly runs and the release gate.
-        settings: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        # Pull requests and graphide-ci run Linux only; Windows runs the same tests on dev/beta pushes, nightly runs and the release gate.
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || github.ref_name == 'graphide-ci') && '[{"name":"linux","host":"graphide-linux-x64-32"}]' || '[{"name":"linux","host":"graphide-linux-x64-32"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -95,23 +95,10 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
-
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.ref_name == 'graphide-ci') && 2 || 0 }}
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
-
-      - name: Test Effect simplification rules
-        if: runner.os == 'Linux'
-        run: bun run test:effect-simplification-rules
-
-      - name: Check Effect simplifications
-        if: runner.os == 'Linux'
-        run: bun run lint:effect-simplifications
 
       - name: Configure git identity
         run: |
@@ -121,44 +108,51 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 20
         run: |
-          # The runners have four vCPUs, and each Bun test process performs its own concurrent work.
           if [ "$AFFECTED" = "true" ]; then
-            GITHUB_ACTIONS=false bun turbo test --affected --concurrency=3
+            GITHUB_ACTIONS=false bun turbo test --affected --concurrency=32
             exit 0
           fi
-          GITHUB_ACTIONS=false bun turbo test --concurrency=3
+          GITHUB_ACTIONS=false bun turbo test --concurrency=32
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
-      - name: Verify packed codemode package
-        if: runner.os == 'Linux'
-        working-directory: packages/codemode
-        run: bun run pack
-
-      - name: Verify packed workerd SDK
+      - name: Run Linux verification checks in parallel
         if: runner.os == 'Linux'
         timeout-minutes: 15
         run: |
+          set -euo pipefail
+          pids=()
+          names=()
+          run_bg() {
+            local name="$1"; shift
+            names+=("$name")
+            ( "$@" ) &
+            pids+=($!)
+          }
+
+          run_bg "test:effect-simplification-rules" bun run test:effect-simplification-rules
+          run_bg "lint:effect-simplifications" bun run lint:effect-simplifications
+          run_bg "verify-packed-codemode" bash -c 'cd packages/codemode && bun run pack'
           if [ "$AFFECTED" = "true" ]; then
-            bun turbo verify:package --affected --filter=@opencode/sdk
-            exit 0
+            run_bg "verify-packed-workerd-sdk" bun turbo verify:package --affected --filter=@opencode/sdk
+          else
+            run_bg "verify-packed-workerd-sdk" bun turbo verify:package --filter=@opencode/sdk
           fi
-          bun turbo verify:package --filter=@opencode/sdk
+          run_bg "check-generated-client-and-openapi" bash -c 'set -euo pipefail; (cd packages/client && bun run check:generated) && (cd packages/protocol && bun run check:generated)'
 
-      - name: Check generated client
-        if: runner.os == 'Linux'
-        working-directory: packages/client
-        run: bun run check:generated
-
-      - name: Check generated OpenAPI document
-        if: runner.os == 'Linux'
-        working-directory: packages/protocol
-        run: bun run check:generated
+          status=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then
+              echo "::error::Check failed: ${names[$i]}"
+              status=1
+            fi
+          done
+          exit "$status"
 
   build:
     name: build (${{ matrix.settings.name }})
     # Compiling the CLI and smoke-testing its service lifecycle is part of the full tier.
-    if: ${{ !inputs.quarantine && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    if: ${{ !inputs.quarantine && github.event_name != 'pull_request' && github.ref_name != 'graphide-ci' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -337,7 +331,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.os }})
     needs: [affected, e2e-suite]
-    if: ${{ !cancelled() && !inputs.quarantine && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    if: ${{ !cancelled() && !inputs.quarantine && github.event_name != 'pull_request' && github.ref_name != 'graphide-ci' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

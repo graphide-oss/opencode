@@ -32,7 +32,11 @@ runs:
             Linux)   OS=linux ;;
             Windows) OS=windows ;;
           esac
-          echo "url=https://github.com/oven-sh/bun/releases/download/${TAG}/bun-${OS}-x64-baseline.zip" >> "$GITHUB_OUTPUT"
+          if [ "$RUNNER_OS" = "Linux" ] && grep -qm1 avx2 /proc/cpuinfo; then
+            echo "url=https://github.com/oven-sh/bun/releases/download/${TAG}/bun-${OS}-x64.zip" >> "$GITHUB_OUTPUT"
+          else
+            echo "url=https://github.com/oven-sh/bun/releases/download/${TAG}/bun-${OS}-x64-baseline.zip" >> "$GITHUB_OUTPUT"
+          fi
         fi
 
     - name: Setup Bun
@@ -63,7 +67,7 @@ runs:
         restore-keys: ${{ (github.ref_name == 'beta' && format('{0}-{1}-bun-{2}-', runner.os, runner.arch, steps.cache.outputs.version)) || '' }}
 
     - name: Install setuptools for distutils compatibility
-      run: python3 -m pip install setuptools || pip install setuptools || true
+      run: python3 -c "import setuptools" 2>/dev/null || python3 -m pip install setuptools || pip install setuptools || true
       shell: bash
 
     - name: Install dependencies

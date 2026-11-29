@@ -11,7 +11,7 @@
   },
   "scripts": {
     "audit:layouts": "bun run script/layout-audit.ts",
-    "test": "bun test --timeout 30000 --only-failures",
+    "test": "bun run ../../script/test-parallel.ts --workers 6 --batch 2 -- --timeout 30000 --only-failures",
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit"
   },
