@@ -11,6 +11,8 @@ interface Options {
   batch: number
   root: string
   isolateHome: boolean
+  priorityFiles: Set<string>
+  concurrentFiles: Set<string>
   bunArgs: string[]
 }
 
@@ -19,6 +21,8 @@ function parseArgs(argv: string[]): Options {
   let batch = 0
   let root = "."
   let isolateHome = false
+  const priorityFiles = new Set<string>()
+  const concurrentFiles = new Set<string>()
   const bunArgs: string[] = []
 
   let i = 0
@@ -36,13 +40,19 @@ function parseArgs(argv: string[]): Options {
       root = argv[++i]
     } else if (arg === "--isolate-home") {
       isolateHome = true
+    } else if (arg === "--priority-file" && i + 1 < argv.length) {
+      priorityFiles.add(argv[++i])
+    } else if (arg === "--concurrent-file" && i + 1 < argv.length) {
+      const f = argv[++i]
+      concurrentFiles.add(f)
+      priorityFiles.add(f)
     } else {
       bunArgs.push(arg)
     }
     i++
   }
 
-  return { workers, batch, root, isolateHome, bunArgs }
+  return { workers, batch, root, isolateHome, priorityFiles, concurrentFiles, bunArgs }
 }
 
 async function discoverTestFiles(rootDir: string): Promise<Array<{ file: string; size: number }>> {
@@ -110,10 +120,26 @@ if (files.length === 0) {
   process.exit(1)
 }
 
-const defaultWorkers = Math.min(20, Math.max(4, Math.ceil(files.length / 4)))
+const defaultWorkers = Math.min(18, Math.max(4, Math.ceil(files.length / 6)))
 const workers = Math.min(files.length, opts.workers > 0 ? opts.workers : defaultWorkers)
 const batchSize =
-  opts.batch > 0 ? opts.batch : files.length > 200 ? 2 : files.length > 80 ? 2 : 1
+  opts.batch > 0 ? opts.batch : files.length > 200 ? 4 : files.length > 60 ? 3 : 2
+
+const priorityEntries = files.filter((f) => opts.priorityFiles.has(f.file))
+const normalEntries = files.filter((f) => !opts.priorityFiles.has(f.file))
+
+// Start priority and largest files individually to minimize tail latency, then batch smaller files.
+const soloCount = Math.min(normalEntries.length, workers)
+const batches: Array<{ files: string[]; concurrent: boolean }> = []
+for (const entry of priorityEntries) {
+  batches.push({ files: [entry.file], concurrent: opts.concurrentFiles.has(entry.file) })
+}
+for (let i = 0; i < soloCount; i++) {
+  batches.push({ files: [normalEntries[i].file], concurrent: false })
+}
+for (let i = soloCount; i < normalEntries.length; i += batchSize) {
+  batches.push({ files: normalEntries.slice(i, i + batchSize).map((f) => f.file), concurrent: false })
+}
 
 const slotDir = process.env.OPENCODE_TEST_SLOT_DIR || ""
 const maxSlots = Number(process.env.OPENCODE_TEST_MAX_SLOTS || "0")
@@ -142,16 +168,6 @@ function releaseSlot(slotPath: string | null) {
   try {
     fsSync.rmdirSync(slotPath)
   } catch {}
-}
-
-// Start the largest files individually to minimize tail latency, then batch smaller files.
-const soloCount = Math.min(files.length, workers * 2)
-const batches: string[][] = []
-for (let i = 0; i < soloCount; i++) {
-  batches.push([files[i].file])
-}
-for (let i = soloCount; i < files.length; i += batchSize) {
-  batches.push(files.slice(i, i + batchSize).map((f) => f.file))
 }
 
 const origGitConfig = process.env.HOME ? path.join(process.env.HOME, ".gitconfig") : ""
@@ -190,8 +206,9 @@ async function runWorker() {
       let code = 1
       const t0 = performance.now()
       try {
+        const extra = batch.concurrent ? ["--concurrent", "--max-concurrency=6"] : []
         const proc = Bun.spawn({
-          cmd: [process.execPath, "test", ...opts.bunArgs, ...batch],
+          cmd: [process.execPath, "test", ...extra, ...opts.bunArgs, ...batch.files],
           env,
           stdout: "pipe",
           stderr: "pipe",
@@ -205,7 +222,7 @@ async function runWorker() {
         releaseSlot(slot)
       }
       const dt = performance.now() - t0
-      batchTimings.push({ ms: dt, files: batch })
+      batchTimings.push({ ms: dt, files: batch.files })
 
       const combined = stdout + "\n" + stderr
       const ranMatches = [...combined.matchAll(/Ran (\d+) tests? across (\d+) files?\./g)]
@@ -222,7 +239,7 @@ async function runWorker() {
 
       if (code !== 0) {
         failed = true
-        console.error(`\n[FAILED batch exit=${code}] ${batch.join(" ")}`)
+        console.error(`\n[FAILED batch exit=${code}] ${batch.files.join(" ")}`)
         if (stdout.trim()) console.error(stdout)
         if (stderr.trim()) console.error(stderr)
       }

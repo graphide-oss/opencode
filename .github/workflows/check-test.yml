@@ -115,7 +115,7 @@ jobs:
         timeout-minutes: 20
         run: |
           export OPENCODE_TEST_SLOT_DIR="/tmp/oc-test-slots-$$"
-          export OPENCODE_TEST_MAX_SLOTS=36
+          export OPENCODE_TEST_MAX_SLOTS=48
           mkdir -p "$OPENCODE_TEST_SLOT_DIR"
           trap 'rm -rf "$OPENCODE_TEST_SLOT_DIR"' EXIT
           if [ "$AFFECTED" = "true" ]; then
