@@ -100,16 +100,22 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
-      - name: Configure git identity
+      - name: Configure git identity and ripgrep
         run: |
           git config --global user.email "bot@opencode.ai"
           git config --global user.name "opencode"
+          if [ "$RUNNER_OS" = "Linux" ] && ! command -v rg >/dev/null 2>&1; then
+            mkdir -p /tmp/opencode-bin
+            curl -fsSL https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-unknown-linux-musl.tar.gz \
+              | tar -xz --strip-components=1 -C /tmp/opencode-bin ripgrep-15.1.0-x86_64-unknown-linux-musl/rg
+            echo "/tmp/opencode-bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Run unit tests
         timeout-minutes: 20
         run: |
           export OPENCODE_TEST_SLOT_DIR="/tmp/oc-test-slots-$$"
-          export OPENCODE_TEST_MAX_SLOTS=26
+          export OPENCODE_TEST_MAX_SLOTS=36
           mkdir -p "$OPENCODE_TEST_SLOT_DIR"
           trap 'rm -rf "$OPENCODE_TEST_SLOT_DIR"' EXIT
           if [ "$AFFECTED" = "true" ]; then

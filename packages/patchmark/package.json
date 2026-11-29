@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "bun test --only-failures",
+    "test": "bun run ../../script/test-parallel.ts --workers 4 --batch 1 -- --only-failures",
     "fuzz": "bun scripts/fuzz-differential.ts",
     "typecheck": "tsc --noEmit"
   },

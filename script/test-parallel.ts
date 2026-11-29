@@ -110,10 +110,10 @@ if (files.length === 0) {
   process.exit(1)
 }
 
-const defaultWorkers = Math.min(16, Math.max(4, Math.ceil(files.length / 8)))
+const defaultWorkers = Math.min(20, Math.max(4, Math.ceil(files.length / 4)))
 const workers = Math.min(files.length, opts.workers > 0 ? opts.workers : defaultWorkers)
 const batchSize =
-  opts.batch > 0 ? opts.batch : files.length > 200 ? 6 : files.length > 60 ? 3 : files.length > 20 ? 2 : 1
+  opts.batch > 0 ? opts.batch : files.length > 200 ? 2 : files.length > 80 ? 2 : 1
 
 const slotDir = process.env.OPENCODE_TEST_SLOT_DIR || ""
 const maxSlots = Number(process.env.OPENCODE_TEST_MAX_SLOTS || "0")
