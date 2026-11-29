@@ -110,10 +110,39 @@ if (files.length === 0) {
   process.exit(1)
 }
 
-const defaultWorkers = Math.min(12, Math.max(2, Math.ceil(files.length / 8)))
+const defaultWorkers = Math.min(16, Math.max(4, Math.ceil(files.length / 8)))
 const workers = Math.min(files.length, opts.workers > 0 ? opts.workers : defaultWorkers)
 const batchSize =
   opts.batch > 0 ? opts.batch : files.length > 200 ? 6 : files.length > 60 ? 3 : files.length > 20 ? 2 : 1
+
+const slotDir = process.env.OPENCODE_TEST_SLOT_DIR || ""
+const maxSlots = Number(process.env.OPENCODE_TEST_MAX_SLOTS || "0")
+
+async function acquireSlot(): Promise<string | null> {
+  if (!slotDir || maxSlots <= 0) return null
+  let cursor = Math.floor(Math.random() * maxSlots)
+  while (true) {
+    for (let k = 0; k < maxSlots; k++) {
+      const idx = (cursor + k) % maxSlots
+      const p = path.join(slotDir, `s${idx}`)
+      try {
+        fsSync.mkdirSync(p)
+        return p
+      } catch {
+        // busy
+      }
+    }
+    cursor = (cursor + 1) % maxSlots
+    await Bun.sleep(15)
+  }
+}
+
+function releaseSlot(slotPath: string | null) {
+  if (!slotPath) return
+  try {
+    fsSync.rmdirSync(slotPath)
+  } catch {}
+}
 
 // Start the largest files individually to minimize tail latency, then batch smaller files.
 const soloCount = Math.min(files.length, workers * 2)
@@ -155,18 +184,26 @@ async function runWorker() {
       const idx = nextBatchIdx++
       if (idx >= batches.length) break
       const batch = batches[idx]
+      const slot = await acquireSlot()
+      let stdout = ""
+      let stderr = ""
+      let code = 1
       const t0 = performance.now()
-      const proc = Bun.spawn({
-        cmd: [process.execPath, "test", ...opts.bunArgs, ...batch],
-        env,
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ])
+      try {
+        const proc = Bun.spawn({
+          cmd: [process.execPath, "test", ...opts.bunArgs, ...batch],
+          env,
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        ;[stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+      } finally {
+        releaseSlot(slot)
+      }
       const dt = performance.now() - t0
       batchTimings.push({ ms: dt, files: batch })
 

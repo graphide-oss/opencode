@@ -108,6 +108,10 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 20
         run: |
+          export OPENCODE_TEST_SLOT_DIR="/tmp/oc-test-slots-$$"
+          export OPENCODE_TEST_MAX_SLOTS=26
+          mkdir -p "$OPENCODE_TEST_SLOT_DIR"
+          trap 'rm -rf "$OPENCODE_TEST_SLOT_DIR"' EXIT
           if [ "$AFFECTED" = "true" ]; then
             GITHUB_ACTIONS=false bun turbo test --affected --concurrency=32
             exit 0
