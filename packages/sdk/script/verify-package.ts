@@ -26,7 +26,20 @@ const temporary = await mkdtemp(join(tmpdir(), "opencode-sdk-package-"))
 const archives = new Map<string, string>()
 
 try {
-  await Promise.all(names.map((name) => $`bun run build`.cwd(join(root, "packages", name))))
+  const rootPkg = JSON.parse(await Bun.file(join(root, "package.json")).text()) as {
+    workspaces?: { catalog?: Record<string, string> }
+  }
+  const catalog = rootPkg.workspaces?.catalog ?? {}
+
+  const buildQueue = [...names]
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      while (buildQueue.length > 0) {
+        const name = buildQueue.shift()!
+        await $`bun run build`.cwd(join(root, "packages", name))
+      }
+    }),
+  )
 
   for (const name of names) {
     const directory = join(root, "packages", name)
@@ -35,10 +48,22 @@ try {
     const pkg = JSON.parse(original) as {
       name: string
       dependencies?: Record<string, string>
+      optionalDependencies?: Record<string, string>
+      peerDependencies?: Record<string, string>
       exports?: Record<string, string | { types: string; import: string }>
       imports?: Record<string, Record<string, string>>
     }
     const archive = join(temporary, `${name}.tgz`)
+
+    const resolveDeps = (deps: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(deps).map(([dependency, version]) => {
+          const local = archives.get(dependency)
+          if (local) return [dependency, `file:${local}`]
+          if (version === "catalog:" && catalog[dependency]) return [dependency, catalog[dependency]]
+          return [dependency, version]
+        }),
+      )
 
     if (pkg.dependencies) {
       const unpacked = Object.entries(pkg.dependencies)
@@ -46,13 +71,10 @@ try {
         .map(([dependency]) => dependency)
       if (unpacked.length > 0)
         throw new Error(`${pkg.name} has unpacked workspace dependencies: ${unpacked.join(", ")}`)
-      pkg.dependencies = Object.fromEntries(
-        Object.entries(pkg.dependencies).map(([dependency, version]) => {
-          const local = archives.get(dependency)
-          return [dependency, local ? `file:${local}` : version]
-        }),
-      )
+      pkg.dependencies = resolveDeps(pkg.dependencies)
     }
+    if (pkg.optionalDependencies) pkg.optionalDependencies = resolveDeps(pkg.optionalDependencies)
+    if (pkg.peerDependencies) pkg.peerDependencies = resolveDeps(pkg.peerDependencies)
     if (pkg.exports) {
       pkg.exports = Object.fromEntries(
         Object.entries(pkg.exports).map(([key, value]) => {
