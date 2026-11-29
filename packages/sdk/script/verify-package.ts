@@ -33,7 +33,7 @@ try {
 
   const buildQueue = [...names]
   await Promise.all(
-    Array.from({ length: 3 }, async () => {
+    Array.from({ length: 4 }, async () => {
       while (buildQueue.length > 0) {
         const name = buildQueue.shift()!
         await $`bun run build`.cwd(join(root, "packages", name))
@@ -74,7 +74,7 @@ try {
         throw new Error(`${pkg.name} has unpacked workspace dependencies: ${unpacked.join(", ")}`)
       pkg.dependencies = resolveDeps(pkg.dependencies)
     }
-    if (pkg.devDependencies) pkg.devDependencies = resolveDeps(pkg.devDependencies)
+    delete pkg.devDependencies
     if (pkg.optionalDependencies) pkg.optionalDependencies = resolveDeps(pkg.optionalDependencies)
     if (pkg.peerDependencies) pkg.peerDependencies = resolveDeps(pkg.peerDependencies)
     if (pkg.exports) {

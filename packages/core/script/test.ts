@@ -7,12 +7,15 @@ const hasPositional = extraArgs.some((arg) => !arg.startsWith("-"))
 
 if (!hasPositional) {
   const runner = path.resolve(import.meta.dir, "../../../script/test-parallel.ts")
+  const pkg = path.basename(process.cwd())
+  const workerArgs = pkg === "core" ? ["--workers", "16"] : pkg === "server" ? ["--workers", "5"] : ["--workers", "1"]
   const child = Bun.spawn({
     cmd: [
       process.execPath,
       "run",
       runner,
       "--isolate-home",
+      ...workerArgs,
       "--split-pattern",
       "./test/tool-shell.test.ts::\\(daemon\\)$",
       "--split-pattern",

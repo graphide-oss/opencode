@@ -125,18 +125,18 @@ jobs:
         run: |
           set -euo pipefail
           export OPENCODE_TEST_SLOT_DIR="/tmp/oc-test-slots-$$"
-          export OPENCODE_TEST_MAX_SLOTS=20
-          export OPENCODE_TEST_RAMP_SLOTS=12
-          export OPENCODE_TEST_RAMP_SECONDS=7
+          export OPENCODE_TEST_MAX_SLOTS=28
+          export OPENCODE_TEST_RAMP_SLOTS=14
+          export OPENCODE_TEST_RAMP_SECONDS=6
           export OPENCODE_TEST_START_EPOCH="$(date +%s)"
           mkdir -p "$OPENCODE_TEST_SLOT_DIR"
           trap 'rm -rf "$OPENCODE_TEST_SLOT_DIR"' EXIT
 
           if [ "$RUNNER_OS" != "Linux" ]; then
             if [ "$AFFECTED" = "true" ]; then
-              GITHUB_ACTIONS=false bun turbo test --affected --concurrency=20
+              GITHUB_ACTIONS=false bun turbo test --affected --concurrency=28
             else
-              GITHUB_ACTIONS=false bun turbo test --concurrency=20
+              GITHUB_ACTIONS=false bun turbo test --concurrency=28
             fi
             exit 0
           fi
@@ -151,17 +151,17 @@ jobs:
           }
 
           if [ "$AFFECTED" = "true" ]; then
-            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --affected --concurrency=20
+            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --affected --concurrency=28
           else
-            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --concurrency=20
+            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --concurrency=28
           fi
 
           run_bg "test:effect-simplification-rules" bun run test:effect-simplification-rules
           run_bg "lint:effect-simplifications" bun run lint:effect-simplifications
           if [ "$AFFECTED" = "true" ]; then
-            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; sleep 12; bun turbo verify:package --affected --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
+            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; sleep 6; bun turbo verify:package --affected --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
           else
-            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; sleep 12; bun turbo verify:package --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
+            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; sleep 6; bun turbo verify:package --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
           fi
 
           status=0
