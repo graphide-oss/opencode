@@ -8,21 +8,21 @@ const IGNORE_DIRS = new Set(["node_modules", "dist", ".git", "e2e", "component-t
 
 interface Options {
   workers: number
-  batch: number
   root: string
   isolateHome: boolean
-  priorityFiles: Set<string>
+  soloFiles: Set<string>
   concurrentFiles: Set<string>
+  splitPatterns: Map<string, string[]>
   bunArgs: string[]
 }
 
 function parseArgs(argv: string[]): Options {
   let workers = 0
-  let batch = 0
   let root = "."
   let isolateHome = false
-  const priorityFiles = new Set<string>()
+  const soloFiles = new Set<string>()
   const concurrentFiles = new Set<string>()
+  const splitPatterns = new Map<string, string[]>()
   const bunArgs: string[] = []
 
   let i = 0
@@ -35,24 +35,35 @@ function parseArgs(argv: string[]): Options {
     if (arg === "--workers" && i + 1 < argv.length) {
       workers = Number(argv[++i])
     } else if (arg === "--batch" && i + 1 < argv.length) {
-      batch = Number(argv[++i])
+      // Accepted for backwards compatibility; static bin-packing is used.
+      i++
     } else if (arg === "--root" && i + 1 < argv.length) {
       root = argv[++i]
     } else if (arg === "--isolate-home") {
       isolateHome = true
-    } else if (arg === "--priority-file" && i + 1 < argv.length) {
-      priorityFiles.add(argv[++i])
+    } else if ((arg === "--solo-file" || arg === "--priority-file") && i + 1 < argv.length) {
+      soloFiles.add(argv[++i])
     } else if (arg === "--concurrent-file" && i + 1 < argv.length) {
       const f = argv[++i]
       concurrentFiles.add(f)
-      priorityFiles.add(f)
+      soloFiles.add(f)
+    } else if (arg === "--split-pattern" && i + 1 < argv.length) {
+      const raw = argv[++i]
+      const sep = raw.indexOf("::")
+      if (sep > 0) {
+        const file = raw.slice(0, sep)
+        const pattern = raw.slice(sep + 2)
+        const list = splitPatterns.get(file) ?? []
+        list.push(pattern)
+        splitPatterns.set(file, list)
+      }
     } else {
       bunArgs.push(arg)
     }
     i++
   }
 
-  return { workers, batch, root, isolateHome, priorityFiles, concurrentFiles, bunArgs }
+  return { workers, root, isolateHome, soloFiles, concurrentFiles, splitPatterns, bunArgs }
 }
 
 async function discoverTestFiles(rootDir: string): Promise<Array<{ file: string; size: number }>> {
@@ -82,7 +93,7 @@ async function discoverTestFiles(rootDir: string): Promise<Array<{ file: string;
 }
 
 function buildSanitizedEnv(home: string, temporary: string): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {
+  return {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([name]) => {
         if (process.env.RECORD === "true" && name === "OPENAI_API_KEY") return true
@@ -108,7 +119,14 @@ function buildSanitizedEnv(home: string, temporary: string): Record<string, stri
     TMPDIR: temporary,
     ...(process.platform === "win32" ? { USERPROFILE: home, TMP: temporary, TEMP: temporary } : {}),
   }
-  return env
+}
+
+interface Shard {
+  label: string
+  files: string[]
+  concurrent: boolean
+  testNamePattern?: string
+  splitPart: boolean
 }
 
 const opts = parseArgs(process.argv.slice(2))
@@ -120,25 +138,61 @@ if (files.length === 0) {
   process.exit(1)
 }
 
-const defaultWorkers = Math.min(18, Math.max(4, Math.ceil(files.length / 6)))
-const workers = Math.min(files.length, opts.workers > 0 ? opts.workers : defaultWorkers)
-const batchSize =
-  opts.batch > 0 ? opts.batch : files.length > 200 ? 4 : files.length > 60 ? 3 : 2
+const defaultWorkers = files.length <= 15 ? 1 : files.length <= 70 ? 5 : files.length <= 250 ? 8 : 12
+const targetShards = Math.min(files.length, opts.workers > 0 ? opts.workers : defaultWorkers)
 
-const priorityEntries = files.filter((f) => opts.priorityFiles.has(f.file))
-const normalEntries = files.filter((f) => !opts.priorityFiles.has(f.file))
+const shards: Shard[] = []
+const handled = new Set<string>()
+let expectedReportedFiles = files.length
 
-// Start priority and largest files individually to minimize tail latency, then batch smaller files.
-const soloCount = Math.min(normalEntries.length, workers)
-const batches: Array<{ files: string[]; concurrent: boolean }> = []
-for (const entry of priorityEntries) {
-  batches.push({ files: [entry.file], concurrent: opts.concurrentFiles.has(entry.file) })
+for (const entry of files) {
+  const patterns = opts.splitPatterns.get(entry.file)
+  if (patterns && patterns.length > 0) {
+    handled.add(entry.file)
+    // Each split pattern runs the same file and reports 1 file, so adjust expected sum.
+    expectedReportedFiles += patterns.length - 1
+    for (let pIdx = 0; pIdx < patterns.length; pIdx++) {
+      shards.push({
+        label: `${entry.file}[${pIdx + 1}/${patterns.length}]`,
+        files: [entry.file],
+        concurrent: false,
+        testNamePattern: patterns[pIdx],
+        splitPart: true,
+      })
+    }
+  } else if (opts.soloFiles.has(entry.file)) {
+    handled.add(entry.file)
+    shards.push({
+      label: entry.file,
+      files: [entry.file],
+      concurrent: opts.concurrentFiles.has(entry.file),
+      splitPart: false,
+    })
+  }
 }
-for (let i = 0; i < soloCount; i++) {
-  batches.push({ files: [normalEntries[i].file], concurrent: false })
-}
-for (let i = soloCount; i < normalEntries.length; i += batchSize) {
-  batches.push({ files: normalEntries.slice(i, i + batchSize).map((f) => f.file), concurrent: false })
+
+const remaining = files.filter((f) => !handled.has(f.file))
+if (remaining.length > 0) {
+  const poolCount = Math.min(remaining.length, Math.max(1, targetShards - shards.length))
+  const bins: Array<{ files: string[]; bytes: number }> = Array.from({ length: poolCount }, () => ({
+    files: [],
+    bytes: 0,
+  }))
+  for (const entry of remaining) {
+    bins.sort((a, b) => a.bytes - b.bytes)
+    bins[0].files.push(entry.file)
+    bins[0].bytes += entry.size
+  }
+  for (const bin of bins) {
+    if (bin.files.length > 0) {
+      shards.push({
+        label: `${bin.files[0]}${bin.files.length > 1 ? `+${bin.files.length - 1}` : ""}`,
+        files: bin.files,
+        concurrent: false,
+        splitPart: false,
+      })
+    }
+  }
 }
 
 const slotDir = process.env.OPENCODE_TEST_SLOT_DIR || ""
@@ -185,101 +239,96 @@ function releaseSlot(slotPath: string | null) {
 const origGitConfig = process.env.HOME ? path.join(process.env.HOME, ".gitconfig") : ""
 const hasGitConfig = origGitConfig !== "" && fsSync.existsSync(origGitConfig)
 
-let nextBatchIdx = 0
 let totalPass = 0
 let totalFail = 0
 let totalSkip = 0
 let totalTests = 0
-let totalFiles = 0
+let reportedFiles = 0
 let failed = false
-const batchTimings: Array<{ ms: number; files: string[] }> = []
+const shardTimings: Array<{ ms: number; label: string }> = []
 
-async function runWorker() {
+async function runShard(shard: Shard) {
+  if (!shard.splitPart && shard.files.length > 1) {
+    // Let solo and split heavy shards claim global slots first.
+    await Bun.sleep(40)
+  }
+  const slot = await acquireSlot()
   let home = ""
   let env: Record<string, string | undefined> = process.env
-  if (opts.isolateHome) {
-    home = await fs.mkdtemp(path.join(os.tmpdir(), "oc-"))
-    const temporary = path.join(home, "tmp")
-    await fs.mkdir(temporary)
-    if (hasGitConfig) {
-      await fs.copyFile(origGitConfig, path.join(home, ".gitconfig")).catch(() => {})
-    }
-    env = buildSanitizedEnv(home, temporary)
-  }
-
   try {
-    while (true) {
-      const idx = nextBatchIdx++
-      if (idx >= batches.length) break
-      const batch = batches[idx]
-      const slot = await acquireSlot()
-      let stdout = ""
-      let stderr = ""
-      let code = 1
-      const t0 = performance.now()
-      try {
-        const extra = batch.concurrent ? ["--concurrent", "--max-concurrency=4"] : []
-        const proc = Bun.spawn({
-          cmd: [process.execPath, "test", ...extra, ...opts.bunArgs, ...batch.files],
-          env,
-          stdout: "pipe",
-          stderr: "pipe",
-        })
-        ;[stdout, stderr, code] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-          proc.exited,
-        ])
-      } finally {
-        releaseSlot(slot)
+    if (opts.isolateHome) {
+      home = await fs.mkdtemp(path.join(os.tmpdir(), "oc-"))
+      const temporary = path.join(home, "tmp")
+      await fs.mkdir(temporary)
+      if (hasGitConfig) {
+        await fs.copyFile(origGitConfig, path.join(home, ".gitconfig")).catch(() => {})
       }
-      const dt = performance.now() - t0
-      batchTimings.push({ ms: dt, files: batch.files })
+      env = buildSanitizedEnv(home, temporary)
+    }
 
-      const combined = stdout + "\n" + stderr
-      const ranMatches = [...combined.matchAll(/Ran (\d+) tests? across (\d+) files?\./g)]
-      for (const m of ranMatches) {
-        totalTests += Number(m[1])
-        totalFiles += Number(m[2])
-      }
-      const passMatches = [...combined.matchAll(/^\s*(\d+)\s+pass$/gm)]
-      for (const m of passMatches) totalPass += Number(m[1])
-      const failMatches = [...combined.matchAll(/^\s*(\d+)\s+fail$/gm)]
-      for (const m of failMatches) totalFail += Number(m[1])
-      const skipMatches = [...combined.matchAll(/^\s*(\d+)\s+skip$/gm)]
-      for (const m of skipMatches) totalSkip += Number(m[1])
+    const extra: string[] = []
+    if (shard.concurrent) extra.push("--concurrent", "--max-concurrency=4")
+    if (shard.testNamePattern) extra.push("--test-name-pattern", shard.testNamePattern)
 
-      if (code !== 0) {
-        failed = true
-        console.error(`\n[FAILED batch exit=${code}] ${batch.files.join(" ")}`)
-        if (stdout.trim()) console.error(stdout)
-        if (stderr.trim()) console.error(stderr)
-      }
+    const t0 = performance.now()
+    const proc = Bun.spawn({
+      cmd: [process.execPath, "test", ...extra, ...opts.bunArgs, ...shard.files],
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    const dt = performance.now() - t0
+    shardTimings.push({ ms: dt, label: shard.label })
+
+    const combined = stdout + "\n" + stderr
+    const ranMatches = [...combined.matchAll(/Ran (\d+) tests? across (\d+) files?\./g)]
+    for (const m of ranMatches) {
+      totalTests += Number(m[1])
+      reportedFiles += Number(m[2])
+    }
+    const passMatches = [...combined.matchAll(/^\s*(\d+)\s+pass$/gm)]
+    for (const m of passMatches) totalPass += Number(m[1])
+    const failMatches = [...combined.matchAll(/^\s*(\d+)\s+fail$/gm)]
+    for (const m of failMatches) totalFail += Number(m[1])
+    const skipMatches = [...combined.matchAll(/^\s*(\d+)\s+skip$/gm)]
+    for (const m of skipMatches) totalSkip += Number(m[1])
+
+    if (code !== 0) {
+      failed = true
+      console.error(`\n[FAILED shard exit=${code}] ${shard.label}`)
+      if (stdout.trim()) console.error(stdout)
+      if (stderr.trim()) console.error(stderr)
     }
   } finally {
+    releaseSlot(slot)
     if (home) {
       await fs.rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 }).catch(() => {})
     }
   }
 }
 
-await Promise.all(Array.from({ length: workers }, () => runWorker()))
+await Promise.all(shards.map((s) => runShard(s)))
 
 const wallSec = ((performance.now() - start) / 1000).toFixed(2)
-batchTimings.sort((a, b) => b.ms - a.ms)
-const top3 = batchTimings
+shardTimings.sort((a, b) => b.ms - a.ms)
+const top3 = shardTimings
   .slice(0, 3)
-  .map((b) => `${b.files[0]}${b.files.length > 1 ? `+${b.files.length - 1}` : ""}=${(b.ms / 1000).toFixed(1)}s`)
+  .map((b) => `${b.label}=${(b.ms / 1000).toFixed(1)}s`)
   .join(", ")
 
 console.log(` ${totalPass} pass`)
 if (totalSkip > 0) console.log(` ${totalSkip} skip`)
 console.log(` ${totalFail} fail`)
-console.log(`Ran ${totalTests} tests across ${totalFiles} files. [${wallSec}s] (${workers}w; slowest: ${top3})`)
+console.log(`Ran ${totalTests} tests across ${files.length} files. [${wallSec}s] (${shards.length} shards; slowest: ${top3})`)
 
-if (failed || totalFail > 0 || totalFiles !== files.length) {
-  if (totalFiles !== files.length) {
-    console.error(`File count mismatch: discovered ${files.length} files, ran ${totalFiles} files`)
+if (failed || totalFail > 0 || reportedFiles !== expectedReportedFiles) {
+  if (reportedFiles !== expectedReportedFiles) {
+    console.error(`File count mismatch: expected ${expectedReportedFiles} reported files, got ${reportedFiles}`)
   }
   process.exit(1)
 }

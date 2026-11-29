@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 
 import { $ } from "bun"
-import { mkdtemp, rm } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -25,9 +26,10 @@ const temporary = await mkdtemp(join(tmpdir(), "opencode-sdk-package-"))
 const archives = new Map<string, string>()
 
 try {
+  await Promise.all(names.map((name) => $`bun run build`.cwd(join(root, "packages", name))))
+
   for (const name of names) {
     const directory = join(root, "packages", name)
-    await $`bun run build`.cwd(directory)
     const original = await Bun.file(join(directory, "package.json")).text()
     // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- package manifests are validated by their package builds.
     const pkg = JSON.parse(original) as {
@@ -73,12 +75,15 @@ try {
       )
     }
 
-    await Bun.write(join(directory, "package.json"), JSON.stringify(pkg, null, 2) + "\n")
-    try {
-      await $`bun pm pack --filename ${archive} --ignore-scripts --quiet`.cwd(directory)
-    } finally {
-      await Bun.write(join(directory, "package.json"), original)
+    const stage = join(temporary, "stage", name)
+    await mkdir(stage, { recursive: true })
+    await cp(join(directory, "dist"), join(stage, "dist"), { recursive: true })
+    for (const extra of ["README.md", "LICENSE"]) {
+      const src = join(directory, extra)
+      if (existsSync(src)) await cp(src, join(stage, extra))
     }
+    await Bun.write(join(stage, "package.json"), JSON.stringify(pkg, null, 2) + "\n")
+    await $`bun pm pack --filename ${archive} --ignore-scripts --quiet`.cwd(stage)
     archives.set(pkg.name, archive)
   }
 
@@ -217,7 +222,7 @@ for (const module of modules) {
 
   const sdk = archives.get("@opencode/sdk")
   if (!sdk) throw new Error("Packed SDK archive was not created")
-  await $`npm install --ignore-scripts --no-audit --no-fund --package-lock=false ${sdk} wrangler@4.110.0`.cwd(consumer)
+  await $`npm install --prefer-offline --ignore-scripts --no-audit --no-fund --package-lock=false ${sdk} wrangler@4.110.0`.cwd(consumer)
   const runtimes = (await $`npm ls effect --all --parseable`.cwd(consumer).text()).trim().split("\n")
   if (runtimes.length !== 1) {
     throw new Error(`Packed SDK consumer resolved multiple Effect runtimes:\n${runtimes.join("\n")}`)

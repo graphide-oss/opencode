@@ -111,29 +111,33 @@ jobs:
             echo "/tmp/opencode-bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Run unit tests
+      - name: Cache npm registry for SDK verification
+        if: runner.os == 'Linux'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-npm-sdk-verify-${{ hashFiles('packages/sdk/package.json', 'packages/sdk/script/verify-package.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-npm-sdk-verify-
+
+      - name: Run unit tests and Linux verification checks
         timeout-minutes: 20
         run: |
+          set -euo pipefail
           export OPENCODE_TEST_SLOT_DIR="/tmp/oc-test-slots-$$"
-          export OPENCODE_TEST_MAX_SLOTS=36
-          export OPENCODE_TEST_RAMP_SLOTS=16
-          export OPENCODE_TEST_RAMP_SECONDS=7
-          export OPENCODE_TEST_START_EPOCH="$(date +%s)"
+          export OPENCODE_TEST_MAX_SLOTS=32
           mkdir -p "$OPENCODE_TEST_SLOT_DIR"
           trap 'rm -rf "$OPENCODE_TEST_SLOT_DIR"' EXIT
-          if [ "$AFFECTED" = "true" ]; then
-            GITHUB_ACTIONS=false bun turbo test --affected --concurrency=32
+
+          if [ "$RUNNER_OS" != "Linux" ]; then
+            if [ "$AFFECTED" = "true" ]; then
+              GITHUB_ACTIONS=false bun turbo test --affected --concurrency=32
+            else
+              GITHUB_ACTIONS=false bun turbo test --concurrency=32
+            fi
             exit 0
           fi
-          GITHUB_ACTIONS=false bun turbo test --concurrency=32
-        env:
-          OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
-      - name: Run Linux verification checks in parallel
-        if: runner.os == 'Linux'
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
           pids=()
           names=()
           run_bg() {
@@ -143,15 +147,19 @@ jobs:
             pids+=($!)
           }
 
+          if [ "$AFFECTED" = "true" ]; then
+            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --affected --concurrency=32
+          else
+            run_bg "unit-tests" env GITHUB_ACTIONS=false bun turbo test --concurrency=32
+          fi
+
           run_bg "test:effect-simplification-rules" bun run test:effect-simplification-rules
           run_bg "lint:effect-simplifications" bun run lint:effect-simplifications
-          run_bg "verify-packed-codemode" bash -c 'cd packages/codemode && bun run pack'
           if [ "$AFFECTED" = "true" ]; then
-            run_bg "verify-packed-workerd-sdk" bun turbo verify:package --affected --filter=@opencode/sdk
+            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; bun turbo verify:package --affected --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
           else
-            run_bg "verify-packed-workerd-sdk" bun turbo verify:package --filter=@opencode/sdk
+            run_bg "verify-packed-sdk-and-codemode" bash -c 'set -euo pipefail; bun turbo verify:package --filter=@opencode/sdk && (cd packages/codemode && bun run pack)'
           fi
-          run_bg "check-generated-client-and-openapi" bash -c 'set -euo pipefail; (cd packages/client && bun run check:generated) && (cd packages/protocol && bun run check:generated)'
 
           status=0
           for i in "${!pids[@]}"; do
@@ -160,7 +168,14 @@ jobs:
               status=1
             fi
           done
-          exit "$status"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+
+          (cd packages/client && bun run check:generated)
+          (cd packages/protocol && bun run check:generated)
+        env:
+          OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
 
   build:
     name: build (${{ matrix.settings.name }})
