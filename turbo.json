@@ -9,7 +9,7 @@
     "package.json"
   ],
   "globalEnv": ["CI", "OPENCODE_DISABLE_SHARE"],
-  "globalPassThroughEnv": ["CI", "OPENCODE_DISABLE_SHARE", "OPENCODE_TEST_SLOT_DIR", "OPENCODE_TEST_MAX_SLOTS"],
+  "globalPassThroughEnv": ["CI", "OPENCODE_DISABLE_SHARE", "OPENCODE_TEST_SLOT_DIR", "OPENCODE_TEST_MAX_SLOTS", "OPENCODE_TEST_RAMP_SLOTS", "OPENCODE_TEST_RAMP_SECONDS", "OPENCODE_TEST_START_EPOCH"],
   "tasks": {
     // `transit` folds every workspace dependency into the hash, so a change in a dependency re-checks its dependents
     // instead of replaying their cached result. Local `typecheck` runs `bun check`, which reads dependency sources

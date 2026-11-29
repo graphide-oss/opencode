@@ -143,13 +143,25 @@ for (let i = soloCount; i < normalEntries.length; i += batchSize) {
 
 const slotDir = process.env.OPENCODE_TEST_SLOT_DIR || ""
 const maxSlots = Number(process.env.OPENCODE_TEST_MAX_SLOTS || "0")
+const rampSlots = Number(process.env.OPENCODE_TEST_RAMP_SLOTS || "0")
+const rampSeconds = Number(process.env.OPENCODE_TEST_RAMP_SECONDS || "0")
+const startEpoch = Number(process.env.OPENCODE_TEST_START_EPOCH || "0")
+
+function currentSlotLimit(): number {
+  if (rampSlots > 0 && rampSeconds > 0 && startEpoch > 0) {
+    const elapsed = Date.now() / 1000 - startEpoch
+    if (elapsed < rampSeconds) return Math.min(maxSlots, rampSlots)
+  }
+  return maxSlots
+}
 
 async function acquireSlot(): Promise<string | null> {
   if (!slotDir || maxSlots <= 0) return null
   let cursor = Math.floor(Math.random() * maxSlots)
   while (true) {
-    for (let k = 0; k < maxSlots; k++) {
-      const idx = (cursor + k) % maxSlots
+    const limit = currentSlotLimit()
+    for (let k = 0; k < limit; k++) {
+      const idx = (cursor + k) % limit
       const p = path.join(slotDir, `s${idx}`)
       try {
         fsSync.mkdirSync(p)
@@ -158,7 +170,7 @@ async function acquireSlot(): Promise<string | null> {
         // busy
       }
     }
-    cursor = (cursor + 1) % maxSlots
+    cursor = (cursor + 1) % Math.max(1, limit)
     await Bun.sleep(15)
   }
 }
@@ -206,7 +218,7 @@ async function runWorker() {
       let code = 1
       const t0 = performance.now()
       try {
-        const extra = batch.concurrent ? ["--concurrent", "--max-concurrency=6"] : []
+        const extra = batch.concurrent ? ["--concurrent", "--max-concurrency=4"] : []
         const proc = Bun.spawn({
           cmd: [process.execPath, "test", ...extra, ...opts.bunArgs, ...batch.files],
           env,
