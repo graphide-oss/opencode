@@ -13,7 +13,7 @@ if (!hasPositional) {
       "run",
       runner,
       "--isolate-home",
-      "--concurrent-file",
+      "--priority-file",
       "./test/tool-shell.test.ts",
       "--concurrent-file",
       "./test/machine-link.test.ts",

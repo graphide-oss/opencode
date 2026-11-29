@@ -6,7 +6,7 @@
   "type": "module",
   "license": "MIT",
   "scripts": {
-    "test": "bun run ../../script/test-parallel.ts --workers 14 --batch 4 --concurrent-file ./test/app-lifecycle.test.tsx --priority-file ./test/ui/session-link.test.tsx --priority-file ./test/session-history-interactions.test.tsx --priority-file ./test/cli/tui/diff-viewer.test.tsx -- --timeout 30000 --only-failures",
+    "test": "bun run ../../script/test-parallel.ts --workers 14 --batch 4 --priority-file ./test/app-lifecycle.test.tsx --priority-file ./test/session-history-interactions.test.tsx --priority-file ./test/session-home.test.tsx --priority-file ./test/ui/session-link.test.tsx --priority-file ./test/cli/tui/diff-viewer.test.tsx -- --timeout 30000 --only-failures",
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b"
   },
